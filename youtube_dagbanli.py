@@ -23,6 +23,11 @@ CHANNELS_FILE = CONFIG_DIR / "channels.json"
 ARCHIVE_FILE = CONFIG_DIR / "downloaded-archive.txt"
 AUDIO_ARCHIVE_FILE = CONFIG_DIR / "audio-archive.txt"
 DEFAULT_LIBRARY = Path.home() / "Videos" / "YouTube Dagbanli"
+# File names are limited to 255 *bytes*. yt-dlp's --trim-filenames counts characters, so titles in
+# fancy Unicode letters (4 bytes each) could still be too long. Trim the title by bytes instead.
+TITLE_MAX_BYTES = 150
+OUTPUT_TEMPLATE = "%(title)." + str(TITLE_MAX_BYTES) + "B [%(id)s].%(ext)s"
+VIDEO_ID_IN_NAME = re.compile(r"\[([A-Za-z0-9_-]{11})\]\.mp3$")
 
 
 def ensure_state() -> None:
@@ -143,6 +148,38 @@ def list_channels(_: argparse.Namespace) -> None:
         print(f"{index}. {channel['name']}  [{channel['key']}]\n   {channel['url']}")
 
 
+def js_runtime_args(config: dict) -> list[str]:
+    """yt-dlp needs a JavaScript runtime for some YouTube formats. It finds deno by itself;
+    otherwise use the one set with 'ydl config --js-runtime', or node if it is installed."""
+    runtime = config.get("js_runtime")
+    if runtime == "none":
+        return []
+    if runtime:
+        return ["--js-runtimes", runtime]
+    if shutil.which("deno"):
+        return []
+    if shutil.which("node"):
+        return ["--js-runtimes", "node"]
+    return []
+
+
+def existing_audio_ids(folder: Path) -> set[str]:
+    """Video IDs that already have an .mp3 in this channel folder (e.g. made locally with ffmpeg)."""
+    if not folder.is_dir():
+        return set()
+    return {m.group(1) for p in folder.iterdir() if (m := VIDEO_ID_IN_NAME.search(p.name))}
+
+
+def mark_audio_done(folder: Path) -> int:
+    """Add existing .mp3s to the audio archive so the audio pass doesn't download them again."""
+    archived = set(AUDIO_ARCHIVE_FILE.read_text(encoding="utf-8").splitlines()) if AUDIO_ARCHIVE_FILE.exists() else set()
+    new = sorted(f"youtube {vid}" for vid in existing_audio_ids(folder) if f"youtube {vid}" not in archived)
+    if new:
+        with AUDIO_ARCHIVE_FILE.open("a", encoding="utf-8") as handle:
+            handle.write("".join(line + "\n" for line in new))
+    return len(new)
+
+
 def run_ytdlp(command: list[str]) -> int:
     print("\n$ " + " ".join(subprocess.list2cmdline([part]) for part in command), flush=True)
     try:
@@ -169,16 +206,16 @@ def sync_channels(args: argparse.Namespace) -> None:
     failures = []
     for channel in channels:
         print(f"\n{'=' * 68}\nChannel: {channel['name']}\n{'=' * 68}", flush=True)
-        output = str(library / channel["key"] / "%(title)s [%(id)s].%(ext)s")
+        output = str(library / channel["key"] / OUTPUT_TEMPLATE)
         base = [
             yt_dlp, "--yes-playlist", "--ignore-errors", "--continue",
             "--no-overwrites", "--download-archive", str(ARCHIVE_FILE),
             "--format", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
             "--merge-output-format", "mp4",
             "--write-info-json", "--write-thumbnail",
-            "--windows-filenames", "--trim-filenames", "180",
+            "--windows-filenames",
             "--output", output,
-        ]
+        ] + js_runtime_args(config)
         if config.get("subtitles"):
             base += ["--write-subs", "--write-auto-subs", "--sub-langs", "dag,en.*,en", "--sub-format", "vtt/best"]
         if args.limit:
@@ -188,13 +225,15 @@ def sync_channels(args: argparse.Namespace) -> None:
             failures.append(channel["name"])
 
         if config.get("audio"):
+            skipped = mark_audio_done(library / channel["key"])
+            if skipped:
+                print(f"{skipped} video(s) already have an MP3; the audio pass skips them.", flush=True)
             audio_command = [
                 yt_dlp, "--yes-playlist", "--ignore-errors", "--continue",
                 "--no-overwrites", "--download-archive", str(AUDIO_ARCHIVE_FILE),
                 "--format", "bestaudio/best", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "0",
                 "--write-info-json", "--output", output, "--windows-filenames",
-                "--trim-filenames", "180",
-            ]
+            ] + js_runtime_args(config)
             if args.limit:
                 audio_command += ["--playlist-end", str(args.limit)]
             audio_code = run_ytdlp(audio_command + [channel["url"]])
@@ -290,6 +329,12 @@ def config_command(args: argparse.Namespace) -> None:
     if args.subtitles is not None:
         config["subtitles"] = args.subtitles
         changed = True
+    if args.js_runtime is not None:
+        if args.js_runtime == "auto":
+            config.pop("js_runtime", None)
+        else:
+            config["js_runtime"] = args.js_runtime
+        changed = True
     if changed:
         save_json(CONFIG_FILE, config)
         print("Configuration updated.")
@@ -335,7 +380,10 @@ def make_parser() -> argparse.ArgumentParser:
     subtitles = cfg.add_mutually_exclusive_group()
     subtitles.add_argument("--subtitles", dest="subtitles", action="store_true", help="Enable subtitle collection")
     subtitles.add_argument("--no-subtitles", dest="subtitles", action="store_false", help="Disable subtitle collection")
-    cfg.set_defaults(func=config_command, audio=None, subtitles=None)
+    cfg.add_argument("--js-runtime", metavar="RUNTIME[:PATH]",
+                     help="JavaScript runtime for yt-dlp (e.g. node, deno, node:/path/to/node). "
+                          "'auto' (default) uses deno if found, else node; 'none' passes nothing")
+    cfg.set_defaults(func=config_command, audio=None, subtitles=None, js_runtime=None)
     return parser
 
 

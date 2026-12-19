@@ -38,10 +38,17 @@ def get_credentials() -> service_account.Credentials:
     return creds
 
 
+def auth_headers(creds: service_account.Credentials) -> dict[str, str]:
+    """Google tokens last one hour and `ydl sync` can run much longer, so refresh when needed."""
+    if not creds.valid:
+        creds.refresh(GoogleAuthRequest())
+    return {"Authorization": f"Bearer {creds.token}"}
+
+
 def sheet_get(creds: service_account.Credentials, a1_range: str) -> list[list[str]]:
     resp = requests.get(
         f"https://sheets.googleapis.com/v4/spreadsheets/{SHEET_ID}/values/{a1_range}",
-        headers={"Authorization": f"Bearer {creds.token}"},
+        headers=auth_headers(creds),
         timeout=30,
     )
     resp.raise_for_status()
@@ -51,7 +58,7 @@ def sheet_get(creds: service_account.Credentials, a1_range: str) -> list[list[st
 def sheet_clear(creds: service_account.Credentials, a1_range: str) -> None:
     resp = requests.post(
         f"https://sheets.googleapis.com/v4/spreadsheets/{SHEET_ID}/values/{a1_range}:clear",
-        headers={"Authorization": f"Bearer {creds.token}"},
+        headers=auth_headers(creds),
         timeout=30,
     )
     resp.raise_for_status()
@@ -61,7 +68,7 @@ def sheet_put(creds: service_account.Credentials, a1_range: str, values: list[li
     resp = requests.put(
         f"https://sheets.googleapis.com/v4/spreadsheets/{SHEET_ID}/values/{a1_range}",
         params={"valueInputOption": "RAW"},
-        headers={"Authorization": f"Bearer {creds.token}"},
+        headers=auth_headers(creds),
         json={"values": values},
         timeout=30,
     )

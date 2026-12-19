@@ -30,6 +30,19 @@ pipx ensurepath
 pipx install yt-dlp
 ```
 
+### JavaScript runtime (recommended)
+
+YouTube now needs a JavaScript runtime to unlock some formats. Without one, yt-dlp warns
+"No supported JavaScript runtime" on every video and may miss formats. yt-dlp finds `deno` by itself.
+If you have Node.js instead, `ydl sync` passes `--js-runtimes node` automatically. yt-dlp also needs its
+solver scripts; install them next to yt-dlp so nothing is fetched at run time:
+
+```bash
+pipx inject yt-dlp yt-dlp-ejs
+```
+
+Override with `ydl config --js-runtime node:/path/to/node`, `--js-runtime none`, or `--js-runtime auto` (default).
+
 Restart your terminal after `pipx ensurepath` if the `ydl` command is not found.
 
 ## Install
@@ -72,6 +85,7 @@ ydl config --audio          Enable MP3 extraction on future downloads
 ydl config --subtitles      Enable subtitle collection on future downloads
 ydl config --no-audio       Disable audio extraction
 ydl config --no-subtitles   Disable subtitle collection
+ydl config --js-runtime X   JavaScript runtime for yt-dlp (auto, none, node, deno, node:/path)
 ```
 
 Use `ydl <command> --help` for command-specific options.
@@ -97,6 +111,12 @@ By default, all user data is stored outside the repository:
 ```
 
 The archive file stores YouTube video IDs, so running sync repeatedly does not download the same video again. Do not delete it unless you intentionally want to rebuild the archive.
+
+Titles are cut to 150 bytes in file names (not characters), so titles written in fancy Unicode letters
+no longer hit the 255-byte file name limit ("File name too long").
+
+If a video already has an `.mp3` next to it (for example one you made yourself with ffmpeg), the audio
+pass adds its ID to `audio-archive.txt` and does not download the audio again.
 
 ## Scheduling regular checks
 
